@@ -31,6 +31,7 @@ import {
     cleanupExpired,
     getAllIgnoredUsers,
     getTimeRemaining,
+    setIgnoreChangeCallback,
 } from "./store";
 
 // ── Expiry check interval handle ──
@@ -43,7 +44,7 @@ let styleElement: HTMLStyleElement | null = null;
 let storeCheckInterval: ReturnType<typeof setInterval> | null = null;
 
 // ── Context Menu: User Context ──
-const userContextPatch: NavContextMenuPatchCallback = (children, { user }: { user?: { id: string | bigint; username: string }; }) => {
+const userContextPatch: NavContextMenuPatchCallback = (children, { user }: { user?: { id: string | bigint; username: string; }; }) => {
     if (!user) return;
 
     let isSelf = false;
@@ -53,7 +54,7 @@ const userContextPatch: NavContextMenuPatchCallback = (children, { user }: { use
         if (currentUser && userId === String(currentUser.id)) {
             isSelf = true;
         }
-    } catch {}
+    } catch { }
     if (isSelf) return;
 
     let ignored = false;
@@ -68,7 +69,7 @@ const userContextPatch: NavContextMenuPatchCallback = (children, { user }: { use
         if (ignored) {
             remainingText = getTimeRemaining(userId);
         }
-    } catch {}
+    } catch { }
 
     children.push(
         <Menu.MenuGroup>
@@ -166,6 +167,17 @@ function handlePresenceUpdates(event: any) {
     );
 }
 
+function handleVoiceStateUpdates(event: any) {
+    if (!settings.store.hideVoice) return;
+    if (!event.voiceStates) return;
+
+    // Strip ignored users from the event payload so VoiceStateStore never
+    // writes their state into its internal map on this update cycle.
+    event.voiceStates = event.voiceStates.filter(
+        (state: any) => !isIgnored(state.userId)
+    );
+}
+
 // ── Store Overrides (Monkey patching) ──
 
 const originalStoreMethods: Record<string, Record<string, any>> = {
@@ -184,7 +196,7 @@ function overrideStoreMethod(storeKey: string, store: any, methodName: string, o
         originalStoreMethods[storeKey][methodName] = originalFn;
 
         // Wrap in try-catch so any error in our override falls back to original
-        const safeOverride = function(this: any) {
+        const safeOverride = function (this: any) {
             try {
                 return overrideFn.apply(this, arguments);
             } catch (e) {
@@ -234,13 +246,13 @@ function applyStoreOverrides() {
     }
 
     // 1. RelationshipStore overrides (hiding from Friend List)
-    overrideStoreMethod("RelationshipStore", RelationshipStore, "getFriendIDs", function(this: any) {
+    overrideStoreMethod("RelationshipStore", RelationshipStore, "getFriendIDs", function (this: any) {
         const ids = originalStoreMethods.RelationshipStore.getFriendIDs.apply(this, arguments);
         if (!settings.store.hideFriendList) return ids;
         return ids.filter((id: string) => !isIgnored(id));
     });
 
-    overrideStoreMethod("RelationshipStore", RelationshipStore, "getMutableRelationships", function(this: any) {
+    overrideStoreMethod("RelationshipStore", RelationshipStore, "getMutableRelationships", function (this: any) {
         const rels = originalStoreMethods.RelationshipStore.getMutableRelationships.apply(this, arguments);
         if (!settings.store.hideFriendList) return rels;
         if (rels instanceof Map) {
@@ -263,18 +275,18 @@ function applyStoreOverrides() {
         return rels;
     });
 
-    overrideStoreMethod("RelationshipStore", RelationshipStore, "isFriend", function(this: any, userId: string) {
+    overrideStoreMethod("RelationshipStore", RelationshipStore, "isFriend", function (this: any, userId: string) {
         if (settings.store.hideFriendList && isIgnored(userId)) return false;
         return originalStoreMethods.RelationshipStore.isFriend.apply(this, arguments);
     });
 
-    overrideStoreMethod("RelationshipStore", RelationshipStore, "getRelationshipType", function(this: any, userId: string) {
+    overrideStoreMethod("RelationshipStore", RelationshipStore, "getRelationshipType", function (this: any, userId: string) {
         if (settings.store.hideFriendList && isIgnored(userId)) return 0; // RelationshipType.NONE = 0
         return originalStoreMethods.RelationshipStore.getRelationshipType.apply(this, arguments);
     });
 
     // 2. ChannelStore overrides (hiding from DM list)
-    overrideStoreMethod("ChannelStore", ChannelStore, "getSortedPrivateChannels", function(this: any) {
+    overrideStoreMethod("ChannelStore", ChannelStore, "getSortedPrivateChannels", function (this: any) {
         const channels = originalStoreMethods.ChannelStore.getSortedPrivateChannels.apply(this, arguments);
         if (!settings.store.hideDMs) return channels;
         return channels.filter((channel: any) => {
@@ -286,7 +298,7 @@ function applyStoreOverrides() {
         });
     });
 
-    overrideStoreMethod("ChannelStore", ChannelStore, "getMutablePrivateChannels", function(this: any) {
+    overrideStoreMethod("ChannelStore", ChannelStore, "getMutablePrivateChannels", function (this: any) {
         const channels = originalStoreMethods.ChannelStore.getMutablePrivateChannels.apply(this, arguments);
         if (!settings.store.hideDMs) return channels;
         const copy = { ...channels };
@@ -304,7 +316,7 @@ function applyStoreOverrides() {
 
     // 3. VoiceStateStore overrides (hiding from Voice Channels)
     // getVoiceStates(guildId?) returns UserVoiceStateRecords = Record<userId, VoiceState>
-    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "getVoiceStates", function(this: any) {
+    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "getVoiceStates", function (this: any) {
         const states = originalStoreMethods.VoiceStateStore.getVoiceStates.apply(this, arguments);
         if (!settings.store.hideVoice) return states;
         if (!states || typeof states !== "object") return states;
@@ -321,7 +333,7 @@ function applyStoreOverrides() {
     });
 
     // getVoiceStatesForChannel(channelId) returns UserVoiceStateRecords
-    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "getVoiceStatesForChannel", function(this: any) {
+    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "getVoiceStatesForChannel", function (this: any) {
         const states = originalStoreMethods.VoiceStateStore.getVoiceStatesForChannel.apply(this, arguments);
         if (!settings.store.hideVoice) return states;
         if (!states || typeof states !== "object") return states;
@@ -337,33 +349,90 @@ function applyStoreOverrides() {
     });
 
     // getVoiceStateForUser(userId) returns VoiceState | undefined
-    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "getVoiceStateForUser", function(this: any, userId: string) {
+    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "getVoiceStateForUser", function (this: any, userId: string) {
         if (settings.store.hideVoice && isIgnored(userId)) return undefined;
         return originalStoreMethods.VoiceStateStore.getVoiceStateForUser.apply(this, arguments);
     });
 
+    // getVoiceStateForChannel(channelId, userId?) — per-user in-channel lookup used by in-call member list
+    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "getVoiceStateForChannel", function (this: any, channelId: string, userId?: string) {
+        if (settings.store.hideVoice && userId && isIgnored(userId)) return undefined;
+        return originalStoreMethods.VoiceStateStore.getVoiceStateForChannel.apply(this, arguments);
+    });
+
+    // getVoiceState(guildId, userId) — direct guild+user lookup used by guild member list voice decorators
+    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "getVoiceState", function (this: any, guildId: string | null, userId: string) {
+        if (settings.store.hideVoice && isIgnored(userId)) return undefined;
+        return originalStoreMethods.VoiceStateStore.getVoiceState.apply(this, arguments);
+    });
+
+    // getUserVoiceChannelId(guildId, userId) — drives the voice-activity dot in the server sidebar
+    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "getUserVoiceChannelId", function (this: any, guildId: string | null, userId: string) {
+        if (settings.store.hideVoice && isIgnored(userId)) return undefined;
+        return originalStoreMethods.VoiceStateStore.getUserVoiceChannelId.apply(this, arguments);
+    });
+
+    // getAllVoiceStates() — full guild→user→state map; used by server-list indicators
+    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "getAllVoiceStates", function (this: any) {
+        const allStates = originalStoreMethods.VoiceStateStore.getAllVoiceStates.apply(this, arguments);
+        if (!settings.store.hideVoice) return allStates;
+        if (!allStates || typeof allStates !== "object") return allStates;
+        const filtered: any = {};
+        for (const guildId in allStates) {
+            const guildStates = allStates[guildId];
+            const filteredGuild: any = {};
+            for (const key in guildStates) {
+                const voiceState = guildStates[key];
+                const uid = voiceState?.userId ?? key;
+                if (!isIgnored(uid)) filteredGuild[key] = voiceState;
+            }
+            filtered[guildId] = filteredGuild;
+        }
+        return filtered;
+    });
+
+    // isInChannel(channelId, userId?) — boolean membership check used in VC rendering
+    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "isInChannel", function (this: any, channelId: string, userId?: string) {
+        if (settings.store.hideVoice && userId && isIgnored(userId)) return false;
+        return originalStoreMethods.VoiceStateStore.isInChannel.apply(this, arguments);
+    });
+
+    // getVideoVoiceStatesForChannel(channelId) — video grid in VC
+    overrideStoreMethod("VoiceStateStore", VoiceStateStore, "getVideoVoiceStatesForChannel", function (this: any) {
+        const states = originalStoreMethods.VoiceStateStore.getVideoVoiceStatesForChannel.apply(this, arguments);
+        if (!settings.store.hideVoice) return states;
+        if (!states || typeof states !== "object") return states;
+        const filtered: any = {};
+        for (const key in states) {
+            const voiceState = states[key];
+            const uid = voiceState?.userId ?? key;
+            if (!isIgnored(uid)) filtered[key] = voiceState;
+        }
+        return filtered;
+    });
+
     // 4. PresenceStore overrides (hiding Presence/Status)
-    overrideStoreMethod("PresenceStore", PresenceStore, "getStatus", function(this: any, userId: string) {
+    overrideStoreMethod("PresenceStore", PresenceStore, "getStatus", function (this: any, userId: string) {
         if (settings.store.hidePresence && isIgnored(userId)) return "offline";
         return originalStoreMethods.PresenceStore.getStatus.apply(this, arguments);
     });
 
-    overrideStoreMethod("PresenceStore", PresenceStore, "getActivities", function(this: any, userId: string) {
+    overrideStoreMethod("PresenceStore", PresenceStore, "getActivities", function (this: any, userId: string) {
         if (settings.store.hidePresence && isIgnored(userId)) return [];
         return originalStoreMethods.PresenceStore.getActivities.apply(this, arguments);
     });
 
-    overrideStoreMethod("PresenceStore", PresenceStore, "getPrimaryActivity", function(this: any, userId: string) {
+    overrideStoreMethod("PresenceStore", PresenceStore, "getPrimaryActivity", function (this: any, userId: string) {
         if (settings.store.hidePresence && isIgnored(userId)) return null;
         return originalStoreMethods.PresenceStore.getPrimaryActivity.apply(this, arguments);
     });
 }
 
 function emitAllStoreChanges() {
-    try { RelationshipStore?.emitChange(); } catch {}
-    try { ChannelStore?.emitChange(); } catch {}
-    try { VoiceStateStore?.emitChange(); } catch {}
-    try { PresenceStore?.emitChange(); } catch {}
+    try { RelationshipStore?.emitChange(); } catch { }
+    try { ChannelStore?.emitChange(); } catch { }
+    try { VoiceStateStore?.emitChange(); } catch { }
+    try { PresenceStore?.emitChange(); } catch { }
 }
 
 // ── Expiry Checker ──
@@ -371,18 +440,15 @@ function emitAllStoreChanges() {
 function startExpiryTimer() {
     expiryInterval = setInterval(() => {
         const expired = cleanupExpired();
-        if (expired.length > 0) {
-            if (settings.store.showExpiryToast) {
-                for (const username of expired) {
-                    showToast(
-                        `⏱ Temp-ignore expired for ${username}`,
-                        Toasts.Type.MESSAGE
-                    );
-                }
+        if (expired.length > 0 && settings.store.showExpiryToast) {
+            for (const username of expired) {
+                showToast(
+                    `⏱ Temp-ignore expired for ${username}`,
+                    Toasts.Type.MESSAGE
+                );
             }
-            updateIgnoredUsersCSS();
-            emitAllStoreChanges();
         }
+        // CSS and store changes are already triggered by cleanupExpired → notifyChange callback
     }, 10_000); // Check every 10 seconds for faster updates
 }
 
@@ -405,17 +471,41 @@ export default definePlugin({
     settings,
     settingsAboutComponent: TempIgnoreSettingsPanel,
 
+    patches: [
+        {
+            find: 'section:"MUTUAL_FRIENDS"',
+            replacement: {
+                match: /(?<=section:"MUTUAL_FRIENDS".{0,500}?)\.map\((\i)=>/,
+                replace: ".filter((u: any)=>!$self.isIgnoredUser(u?.id)).map($1=>"
+            },
+            predicate: () => settings.store.hideFriendList,
+        }
+    ],
+
     contextMenus: {
         "user-context": userContextPatch,
+    },
+
+    isIgnoredUser(userId: string): boolean {
+        return isIgnored(userId ?? "");
     },
 
     start() {
         loadIgnoredUsers();
 
+        // Register change callback so addIgnoredUser/removeIgnoredUser immediately
+        // trigger a store change notification, causing React components (e.g. the
+        // VC member list) to re-render and pick up the new ignore state.
+        setIgnoreChangeCallback(() => {
+            updateIgnoredUsersCSS();
+            emitAllStoreChanges();
+        });
+
         // Subscriptions
         FluxDispatcher.subscribe("LOAD_MESSAGES_SUCCESS", handleLoadMessages);
         FluxDispatcher.subscribe("MESSAGE_CREATE", handleMessageCreate);
         FluxDispatcher.subscribe("PRESENCE_UPDATES", handlePresenceUpdates);
+        FluxDispatcher.subscribe("VOICE_STATE_UPDATES", handleVoiceStateUpdates);
 
         // Periodically check if stores are ready, then apply overrides
         storeCheckInterval = setInterval(() => {
@@ -433,9 +523,12 @@ export default definePlugin({
     },
 
     stop() {
+        setIgnoreChangeCallback(() => { }); // unregister
+
         FluxDispatcher.unsubscribe("LOAD_MESSAGES_SUCCESS", handleLoadMessages);
         FluxDispatcher.unsubscribe("MESSAGE_CREATE", handleMessageCreate);
         FluxDispatcher.unsubscribe("PRESENCE_UPDATES", handlePresenceUpdates);
+        FluxDispatcher.unsubscribe("VOICE_STATE_UPDATES", handleVoiceStateUpdates);
 
         if (storeCheckInterval !== null) {
             clearInterval(storeCheckInterval);

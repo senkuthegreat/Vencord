@@ -58,6 +58,21 @@ export const settings = definePluginSettings({
 let ignoredUsersCache: Record<string, IgnoredUser> = {};
 
 /**
+ * Optional callback invoked after any write (add / remove / cleanupExpired).
+ * index.tsx sets this to `emitAllStoreChanges` so Discord's React components
+ * immediately re-render whenever the ignore list changes.
+ */
+let onChangeCallback: (() => void) | null = null;
+
+export function setIgnoreChangeCallback(cb: () => void): void {
+    onChangeCallback = cb;
+}
+
+function notifyChange(): void {
+    try { onChangeCallback?.(); } catch { }
+}
+
+/**
  * Load the persisted JSON into the memory cache.
  * Call once on plugin start.
  */
@@ -84,12 +99,14 @@ export function addIgnoredUser(userId: string, username: string, durationMs: num
         expiresAt: now + durationMs,
     };
     persist();
+    notifyChange();
 }
 
 /** Remove a user from the ignore list. */
 export function removeIgnoredUser(userId: string): void {
     delete ignoredUsersCache[userId];
     persist();
+    notifyChange();
 }
 
 /** Check whether a user is currently temp-ignored. */
@@ -126,7 +143,10 @@ export function cleanupExpired(): string[] {
         }
     }
 
-    if (expired.length > 0) persist();
+    if (expired.length > 0) {
+        persist();
+        notifyChange();
+    }
     return expired;
 }
 
